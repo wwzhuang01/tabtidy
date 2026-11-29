@@ -5,8 +5,10 @@ const MINUTE = 60_000;
 export const DEFAULT_SETTINGS = Object.freeze({
   paused: false,
   language: 'auto',
+  showUrl: false,
   ungroupedSleepMinutes: 15,
-  ungroupedCloseMinutes: 60,
+  ungroupedSleepOnly: false,
+  ungroupedCloseHours: 1,
   groupedSleepMinutes: 30,
   groupedSleepOnly: false,
   groupedCloseHours: 24,
@@ -20,7 +22,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
 export function sanitizeSettings(settings = {}) {
   return Object.fromEntries(Object.entries(DEFAULT_SETTINGS).map(([key, fallback]) => {
-    const value = settings[key];
+    let value = settings[key];
+    if (key === 'ungroupedCloseHours' && value === undefined &&
+      Number.isSafeInteger(settings.ungroupedCloseMinutes) && settings.ungroupedCloseMinutes >= 1) {
+      value = Math.max(1, Math.round(settings.ungroupedCloseMinutes / 60));
+    }
     if (key === 'language') {
       return [key, LANGUAGES.includes(value) ? value : fallback];
     }
@@ -59,7 +65,7 @@ export function evaluateTab(tab, {
   const group = isGrouped(tab);
   const closeAt = group
     ? (settings.groupedSleepOnly ? Infinity : settings.groupedCloseHours * 60 * MINUTE)
-    : settings.ungroupedCloseMinutes * MINUTE;
+    : (settings.ungroupedSleepOnly ? Infinity : settings.ungroupedCloseHours * 60 * MINUTE);
   const sleepMinutes = group ? settings.groupedSleepMinutes : settings.ungroupedSleepMinutes;
   const sleepAt = !tab.discarded && sleepMinutes > 0 ? sleepMinutes * MINUTE : Infinity;
   const canClose = openTabCount > settings.minOpenTabs;

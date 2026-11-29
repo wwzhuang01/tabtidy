@@ -87,13 +87,24 @@ function idleStatus(tab, state, now, openTabCount) {
   });
 }
 
+async function readSystemMemory() {
+  if (!chrome.system?.memory?.getInfo) return null;
+  try {
+    const info = await chrome.system.memory.getInfo();
+    if (!info || !(info.capacity > 0)) return null;
+    return { capacity: info.capacity, availableCapacity: info.availableCapacity };
+  } catch {
+    return null;
+  }
+}
+
 async function getState(currentWindowId) {
-  const state = await snapshot(currentWindowId);
+  const [state, memory] = await Promise.all([snapshot(currentWindowId), readSystemMemory()]);
   const now = Date.now();
   const countdowns = Object.fromEntries(state.tabs.map(tab => [
     tab.id, idleStatus(tab, state, now, state.tabs.length),
   ]));
-  return { ...state, countdowns, now };
+  return { ...state, countdowns, memory, now };
 }
 
 function trackActivity(tabId, at = Date.now()) {
@@ -273,39 +284,81 @@ async function interceptDuplicate(id, at) {
   });
 }
 
+async function resolveRestoreWindow(currentWindowId) {
+  const current = Number.isInteger(currentWindowId)
+    ? await chrome.windows.get(currentWindowId).catch(() => null)
+    : null;
+  return current ?? chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+}
+
+async function createRestoredTab(item, windowId, windowGroups) {
+  if (/^javascript:/i.test(item.url)) return null;
+  const tab = await chrome.tabs.create({ windowId, url: item.url, active: false });
+  restoredTabs.add(tab.id);
+  try {
+    if (item.groupTitle != null || item.groupColor != null) {
+      const existing = item.groupTitle
+        ? windowGroups.find(group => group.title === item.groupTitle)
+        : windowGroups.find(group => !group.title && group.color === item.groupColor);
+      if (existing) {
+        await chrome.tabs.group({ tabIds: tab.id, groupId: existing.id });
+      } else {
+        const groupId = await chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId } });
+        const title = item.groupTitle ?? '';
+        const color = item.groupColor ?? 'grey';
+        await chrome.tabGroups.update(groupId, { title, color });
+        windowGroups.push({ id: groupId, title, color });
+      }
+    }
+    return tab;
+  } catch (error) {
+    await chrome.tabs.remove(tab.id).catch(() => {});
+    throw error;
+  }
+}
+
 async function restoreItem(id, currentWindowId) {
   const { corral, settings } = await readStore();
   const item = corral.find(entry => entry.id === id);
   if (!item) throw bgError(settings, 'errCorralMissing');
   if (/^javascript:/i.test(item.url)) throw bgError(settings, 'errCannotRestore');
-  const current = Number.isInteger(currentWindowId)
-    ? await chrome.windows.get(currentWindowId).catch(() => null)
-    : null;
-  const window = current ?? await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
-  const tab = await chrome.tabs.create({ windowId: window.id, url: item.url, active: false });
-  restoredTabs.add(tab.id);
-  try {
-    if (item.groupTitle != null || item.groupColor != null) {
-      const groups = await chrome.tabGroups.query({ windowId: tab.windowId });
-      const existing = item.groupTitle
-        ? groups.find(group => group.title === item.groupTitle)
-        : groups.find(group => !group.title && group.color === item.groupColor);
-      if (existing) {
-        await chrome.tabs.group({ tabIds: tab.id, groupId: existing.id });
-      } else {
-        const groupId = await chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId: tab.windowId } });
-        await chrome.tabGroups.update(groupId, {
-          title: item.groupTitle ?? '', color: item.groupColor ?? 'grey',
-        });
-      }
-    }
-    await focusTab(tab.id);
-  } catch (error) {
-    await chrome.tabs.remove(tab.id).catch(() => {});
-    throw error;
-  }
+  const window = await resolveRestoreWindow(currentWindowId);
+  const windowGroups = await chrome.tabGroups.query({ windowId: window.id });
+  const tab = await createRestoredTab(item, window.id, windowGroups);
+  await focusTab(tab.id);
   await chrome.storage.local.set({ corral: corral.filter(entry => entry.id !== id) });
   return { tabId: tab.id };
+}
+
+async function restoreItems(ids, currentWindowId) {
+  const { corral } = await readStore();
+  const idSet = Array.isArray(ids) ? new Set(ids) : null;
+  const targets = idSet ? corral.filter(entry => idSet.has(entry.id)) : corral;
+  if (!targets.length) return { restoredCount: 0, failedCount: 0 };
+  const window = await resolveRestoreWindow(currentWindowId);
+  const windowGroups = await chrome.tabGroups.query({ windowId: window.id });
+  const restoredIds = new Set();
+  let firstTabId = null;
+  let failedCount = 0;
+  for (const item of targets) {
+    try {
+      const tab = await createRestoredTab(item, window.id, windowGroups);
+      if (tab) {
+        restoredIds.add(item.id);
+        if (firstTabId === null) firstTabId = tab.id;
+      } else {
+        failedCount++;
+      }
+    } catch (error) {
+      console.warn('TabTidy could not restore corral item', item.id, error);
+      failedCount++;
+    }
+  }
+  if (firstTabId !== null) await focusTab(firstTabId).catch(() => {});
+  if (restoredIds.size) {
+    await chrome.storage.local.set({ corral: corral.filter(entry => !restoredIds.has(entry.id)) });
+  }
+  return { restoredCount: restoredIds.size, failedCount };
 }
 
 async function toggleLock(scope, id, windowId) {
@@ -350,6 +403,7 @@ async function handleMessage(message) {
       return dedupe(currentWindowId, message.url);
     case 'TOGGLE_LOCK': return toggleLock(message.scope, id, message.windowId);
     case 'RESTORE_CORRAL_ITEM': return restoreItem(id, currentWindowId);
+    case 'RESTORE_CORRAL_ITEMS': return restoreItems(message.ids, currentWindowId);
     case 'DELETE_CORRAL_ITEM': {
       const { corral } = await readStore();
       await chrome.storage.local.set({ corral: corral.filter(entry => entry.id !== id) });

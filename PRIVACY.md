@@ -26,6 +26,7 @@ TabTidy requests only the minimum Manifest V3 permissions required for its featu
 | `storage` | Persist your preferences, idle timestamps, and local Corral recovery list inside your Chrome profile. |
 | `alarms` | Schedule the lightweight 1-minute background sweep safely under Manifest V3 without keeping a background page permanently alive. |
 | `sidePanel` | Display TabTidy inside Chrome's native Side Panel. |
+| `system.memory` | Read local system RAM totals and availability to display the top overview bar; never leaves your device. |
 
 TabTidy does **not** request host permissions (`<all_urls>`), does **not** inject content scripts into web pages, and does **not** communicate with any external server.
 
@@ -59,3 +60,4 @@ TabTidy 仅申请实现核心功能所必需的最小 Manifest V3 权限，**不
 | `storage` | 在本地 Chrome 配置中保存设置、活跃时间戳和回收站记录。 |
 | `alarms` | 按 Manifest V3 规范每分钟触发一次轻量闲置巡检，不常驻后台消耗资源。 |
 | `sidePanel` | 在 Chrome 原生侧边栏中展示 TabTidy 界面。 |
+| `system.memory` | 在本地读取本机系统内存总量与可用量以展示顶部总览信息，数据绝不离开设备。 |

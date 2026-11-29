@@ -1,6 +1,7 @@
 import { searchCorral } from './core/corral.js';
 import { resolveLanguage, translate } from './core/i18n.js';
 import { groupKey, isGrouped, lockReason } from './core/locks.js';
+import { formatBytes, formatMemoryPair, summarizeMemory, summarizeOverview } from './core/overview.js';
 
 const icons = {
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
@@ -34,10 +35,11 @@ const disclosure = new Map();
 const pendingSettings = new Set();
 const windowId = (await chrome.windows.getCurrent().catch(() => null))?.id;
 const viewKeys = { tabs: 'viewTabs', duplicates: 'viewDuplicates', corral: 'viewCorral', settings: 'viewSettings' };
+const RESTORE_CONFIRM_THRESHOLD = 10;
 let lang = resolveLanguage('auto', browserLang);
 let state;
 let view = 'tabs';
-let confirmClear = false;
+let corralConfirm = null;
 let revision = 0;
 let refreshTimer;
 let toastTimer;
@@ -55,7 +57,10 @@ function applyChromeCopy() {
   }
   search.placeholder = t('searchPlaceholder');
   search.setAttribute('aria-label', t('searchAria'));
-  if (!state) $('open-count').textContent = t('loadingTabs');
+  if (!state) {
+    $('open-count').hidden = true;
+    $('open-count-label').textContent = t('loadingTabs');
+  }
 }
 
 function element(tag, classes, ...children) {
@@ -254,12 +259,14 @@ async function jumpToTab(id) {
 }
 
 function tabRow(tab, { copies, meta, status, actions = true } = {}) {
+  const showUrl = Boolean(state.settings?.showUrl);
   const title = tab.title || tab.url || t('newTab');
   const titleNode = element('span', 'row-title ellipsis', title);
-  titleNode.title = title;
-  const subtitle = element('span', 'row-subtitle ellipsis', readableUrl(tab.url));
-  subtitle.title = tab.url ?? '';
+  titleNode.title = tab.url && !showUrl ? `${title}\n${tab.url}` : title;
+  const subtitle = showUrl ? element('span', 'row-subtitle ellipsis', readableUrl(tab.url)) : null;
+  if (subtitle) subtitle.title = tab.url ?? '';
   const open = button({ classes: 'row-main', key: `focus-${tab.id}`, label: t('switchToTab', { title }), run: () => jumpToTab(tab.id) });
+  if (tab.url && !showUrl) open.title = `${title}\n${tab.url}`;
   open.append(favicon(tab.favIconUrl), element('span', 'row-text', titleNode, subtitle, meta),
     status ?? tabStatus(tab, copies));
   const row = element('div', `row ${tab.active ? 'is-active' : ''} ${actions ? 'has-actions' : ''}`, open);
@@ -450,18 +457,63 @@ function relativeTime(timestamp) {
 function renderCorral(query) {
   const count = state.corral.length;
   if (!count) return [empty('archive', t('emptyCorralTitle'), t('emptyCorralHint'))];
-  const clear = confirmClear ? element('div', 'confirm-actions', button({
-    text: t('cancel'), classes: 'button', key: 'cancel-clear', run: () => { confirmClear = false; renderMain(); },
-  }), button({
-    text: t('confirmClear'), classes: 'button danger', key: 'confirm-clear',
-    run: () => { confirmClear = false; act('CLEAR_CORRAL', {}, () => t('toastClearedCorral')); },
-  })) : button({
-    text: t('clearCorral'), classes: 'button', key: 'clear',
-    run: () => { confirmClear = true; renderMain(); main.querySelector('[data-focus-key="cancel-clear"]')?.focus(); },
-  });
-  const toolbar = element('div', 'view-toolbar', confirmClear ? t('confirmClearPrompt') : t('corralCount', { count }), clear);
   const filtered = searchCorral(state.corral, query);
+  if (corralConfirm === 'restore' && !filtered.length) corralConfirm = null;
+  const runRestore = () => act(
+    'RESTORE_CORRAL_ITEMS',
+    { ids: filtered.map(item => item.id) },
+    ({ restoredCount, failedCount }) => {
+      if (!restoredCount) return t('toastNoneRestored');
+      return failedCount
+        ? t('toastRestoredPartial', { count: restoredCount, failed: failedCount })
+        : t('toastRestoredAll', { count: restoredCount });
+    },
+  );
+  let toolbarLabel;
+  let toolbarActions;
+  if (corralConfirm === 'clear') {
+    toolbarLabel = t('confirmClearPrompt');
+    toolbarActions = element('div', 'confirm-actions', button({
+      text: t('cancel'), classes: 'button', key: 'cancel-clear', run: () => { corralConfirm = null; renderMain(); },
+    }), button({
+      text: t('confirmClear'), classes: 'button danger', key: 'confirm-clear',
+      run: () => { corralConfirm = null; act('CLEAR_CORRAL', {}, () => t('toastClearedCorral')); },
+    }));
+  } else if (corralConfirm === 'restore') {
+    toolbarLabel = t('confirmRestorePrompt', { count: filtered.length });
+    toolbarActions = element('div', 'confirm-actions', button({
+      text: t('cancel'), classes: 'button', key: 'cancel-restore', run: () => { corralConfirm = null; renderMain(); },
+    }), button({
+      text: t('confirmRestore'), classes: 'button primary', key: 'confirm-restore',
+      run: () => { corralConfirm = null; runRestore(); },
+    }));
+  } else {
+    toolbarLabel = query
+      ? t('corralFilteredCount', { shown: filtered.length, total: count })
+      : t('corralCount', { count });
+    toolbarActions = element('div', 'toolbar-actions',
+      filtered.length ? button({
+        text: query ? t('restoreFiltered', { count: filtered.length }) : t('restoreAll'),
+        glyph: 'restore', classes: 'button primary', key: 'restore-all',
+        run: () => {
+          if (filtered.length >= RESTORE_CONFIRM_THRESHOLD) {
+            corralConfirm = 'restore';
+            renderMain();
+            main.querySelector('[data-focus-key="cancel-restore"]')?.focus();
+          } else {
+            runRestore();
+          }
+        },
+      }) : null,
+      button({
+        text: t('clearCorral'), classes: 'button', key: 'clear',
+        run: () => { corralConfirm = 'clear'; renderMain(); main.querySelector('[data-focus-key="cancel-clear"]')?.focus(); },
+      }),
+    );
+  }
+  const toolbar = element('div', 'view-toolbar', element('span', '', toolbarLabel), toolbarActions);
   const reasonKeys = { auto: 'reasonAuto', duplicate: 'reasonDuplicate', manual: 'reasonManual' };
+  const showUrl = Boolean(state.settings?.showUrl);
   if (!filtered.length) return [toolbar, empty('search', t('emptyCorralSearchTitle'), t('emptyCorralSearchHint'))];
   return [toolbar, element('section', 'corral-list', ...filtered.map(item => {
     const title = item.title || item.url;
@@ -469,10 +521,13 @@ function renderCorral(query) {
       label: t('restoreLabel', { title }), classes: 'row-main', key: `restore-${item.id}`,
       run: () => act('RESTORE_CORRAL_ITEM', { id: item.id }, () => t('toastRestored')),
     });
+    if (item.url && !showUrl) restore.title = `${title}\n${item.url}`;
+    const subtitle = showUrl ? element('span', 'row-subtitle ellipsis', readableUrl(item.url)) : null;
+    if (subtitle) subtitle.title = item.url ?? '';
     const group = item.groupTitle != null || item.groupColor != null
       ? groupLabel({ title: item.groupTitle, color: item.groupColor }) : null;
     restore.append(favicon(item.favIconUrl), element('span', 'row-text',
-      element('span', 'row-title ellipsis', title), element('span', 'row-subtitle ellipsis', readableUrl(item.url)),
+      element('span', 'row-title ellipsis', title), subtitle,
       element('span', 'row-meta', group, chip(t(reasonKeys[item.reason] ?? 'reasonClosed')), chip(relativeTime(item.closedAt))),
     ), icon('restore'));
     return element('div', 'row', restore, element('div', 'row-actions', button({
@@ -548,10 +603,12 @@ function renderSettings() {
     settingsCard(t('cardGeneral'),
       setting('language', t('settingLanguage'), t('settingLanguageHint'), {
         options: [['auto', t('langAuto')], ['zh', t('langZh')], ['en', t('langEn')]],
-      })),
+      }),
+      setting('showUrl', t('settingShowUrl'), t('settingShowUrlHint'))),
     settingsCard(t('cardUngrouped'),
       setting('ungroupedSleepMinutes', t('settingUngroupedSleep'), t('settingUngroupedSleepHint'), { unit: t('unitMinutes'), min: 0 }),
-      setting('ungroupedCloseMinutes', t('settingUngroupedClose'), t('settingUngroupedCloseHint'), { unit: t('unitMinutes') })),
+      setting('ungroupedSleepOnly', t('settingUngroupedSleepOnly'), t('settingUngroupedSleepOnlyHint')),
+      setting('ungroupedCloseHours', t('settingUngroupedClose'), t('settingUngroupedCloseHint'), { unit: t('unitHours') })),
     settingsCard(t('cardGrouped'),
       setting('groupedSleepMinutes', t('settingGroupedSleep'), t('settingGroupedSleepHint'), { unit: t('unitMinutes') }),
       setting('groupedSleepOnly', t('settingGroupedSleepOnly'), t('settingGroupedSleepOnlyHint')),
@@ -574,6 +631,8 @@ function syncSettings(force = false) {
     if (field.type === 'checkbox') field.checked = value;
     else field.value = Array.isArray(value) ? value.join('\n') : String(value);
   }
+  const ungroupedClose = $('ungroupedCloseHours');
+  if (ungroupedClose) ungroupedClose.disabled = state.settings.ungroupedSleepOnly;
   const groupedClose = $('groupedCloseHours');
   if (groupedClose) groupedClose.disabled = state.settings.groupedSleepOnly;
 }
@@ -607,9 +666,70 @@ function renderMain() {
   if (view === 'settings') syncSettings(true);
 }
 
+function renderOverview() {
+  if (!state) return;
+  const summary = summarizeOverview(state);
+  const countNode = $('open-count');
+  countNode.hidden = false;
+  countNode.textContent = String(summary.totalTabs);
+  $('open-count-label').textContent = t('openCountUnit');
+  $('hero-metric').setAttribute('aria-label', t('openCount', { count: summary.totalTabs }));
+
+  const strip = $('overview-strip');
+  const memory = summarizeMemory(state.memory);
+  const tabsSub = summary.groupCount
+    ? t('summaryWindowsGroups', { windows: summary.windowCount, groups: summary.groupCount })
+    : t('summaryWindows', { windows: summary.windowCount });
+  const tabsBlock = element('div', 'overview-tabs',
+    element('div', 'overview-pills',
+      element('span', 'overview-stat', element('span', 'overview-dot'), t('overviewLoaded', { count: summary.loadedTabs })),
+      element('span', `overview-stat ${summary.sleepingTabs > 0 ? 'is-sleeping' : 'is-muted'}`,
+        icon('sleep'), t('overviewSleeping', { count: summary.sleepingTabs })),
+    ),
+    element('span', 'overview-sub ellipsis', tabsSub),
+  );
+
+  let memoryBlock = null;
+  if (memory) {
+    const fill = element('div', 'memory-fill');
+    fill.style.width = `${memory.percent}%`;
+    memoryBlock = element('div', 'overview-memory',
+      element('div', 'memory-head',
+        element('span', 'memory-label', t('overviewMemoryLabel')),
+        element('span', 'memory-value', formatMemoryPair(memory.usedBytes, memory.totalBytes)),
+      ),
+      element('div', 'memory-meter-row',
+        element('div', 'memory-track', fill),
+        element('span', 'memory-pct', `${memory.percent}%`),
+      ),
+    );
+    memoryBlock.dataset.tone = memory.tone;
+    memoryBlock.title = t('overviewMemoryTooltip', {
+      used: formatBytes(memory.usedBytes),
+      total: formatBytes(memory.totalBytes),
+      available: formatBytes(memory.availableBytes),
+    });
+  }
+
+  strip.className = `overview-strip${memoryBlock ? '' : ' is-single'}`;
+  strip.replaceChildren(...[tabsBlock, memoryBlock].filter(Boolean));
+  strip.hidden = false;
+}
+
+async function refreshMemory() {
+  if (!state || document.hidden || !chrome.system?.memory?.getInfo) return;
+  try {
+    const info = await chrome.system.memory.getInfo();
+    if (info && info.capacity > 0) {
+      state.memory = { capacity: info.capacity, availableCapacity: info.availableCapacity };
+      renderOverview();
+    }
+  } catch { /* Ignore transient memory read errors. */ }
+}
+
 function render() {
   const paused = state.settings.paused;
-  $('open-count').textContent = t('openCount', { count: state.tabs.length });
+  renderOverview();
   for (const [id, count] of [['duplicate-count', duplicateCount()], ['corral-count', state.corral.length]]) {
     $(id).hidden = id === 'duplicate-count' && count === 0;
     $(id).textContent = count;
@@ -635,12 +755,12 @@ function render() {
 
 applyChromeCopy();
 $('search-box').prepend(icon('search'));
-search.addEventListener('input', renderMain);
+search.addEventListener('input', () => { corralConfirm = null; renderMain(); });
 $('navigation').addEventListener('click', event => {
   const next = event.target.closest('button')?.dataset.view;
   if (!next || next === view) return;
   view = next;
-  confirmClear = false;
+  corralConfirm = null;
   search.value = '';
   $('search-area').hidden = view === 'duplicates' || view === 'settings';
   for (const item of $('navigation').querySelectorAll('button')) {
@@ -660,6 +780,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && search.value) {
     event.preventDefault();
     search.value = '';
+    corralConfirm = null;
     renderMain();
   }
 });
@@ -674,5 +795,6 @@ for (const event of [
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) queueRefresh(); });
 setInterval(() => { if (!document.hidden && view !== 'settings') queueRefresh(); }, 30_000);
+setInterval(refreshMemory, 10_000);
 search.focus();
 await refresh();

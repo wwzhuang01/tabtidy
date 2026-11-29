@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "在侧边栏按窗口和分组管理标签页，去重、休眠并找回关闭的页面。",
   "minimum_chrome_version": "116",
-  "permissions": ["tabs", "tabGroups", "storage", "alarms", "sidePanel"],
+  "permissions": ["tabs", "tabGroups", "storage", "alarms", "sidePanel", "system.memory"],
   "side_panel": { "default_path": "sidepanel.html" },
   "background": { "service_worker": "src/background.js", "type": "module" },
   "icons": {

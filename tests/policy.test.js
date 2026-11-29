@@ -28,10 +28,10 @@ test('ungrouped sleep can be disabled with 0 or bypassed when close comes first'
     action: 'none', remainingMs: 24 * minute, nextAction: 'close', protectionReason: null,
   });
   assert.equal(evaluate(60, {}, { ungroupedSleepMinutes: 0 }).action, 'close');
-  assert.deepEqual(evaluate(36, {}, { ungroupedSleepMinutes: 90, ungroupedCloseMinutes: 60 }), {
+  assert.deepEqual(evaluate(36, {}, { ungroupedSleepMinutes: 90, ungroupedCloseHours: 1 }), {
     action: 'none', remainingMs: 24 * minute, nextAction: 'close', protectionReason: null,
   });
-  assert.equal(evaluate(60, {}, { ungroupedSleepMinutes: 90, ungroupedCloseMinutes: 60 }).action, 'close');
+  assert.equal(evaluate(60, {}, { ungroupedSleepMinutes: 90, ungroupedCloseHours: 1 }).action, 'close');
 });
 
 test('grouped tabs sleep after 30 minutes, stay discarded, and close after 24 hours', () => {
@@ -45,13 +45,23 @@ test('grouped tabs sleep after 30 minutes, stay discarded, and close after 24 ho
   assert.equal(evaluate(1440, group).action, 'close');
 });
 
-test('sleep-only mode sleeps grouped tabs without ever closing them', () => {
-  const settings = { groupedSleepOnly: true };
-  assert.equal(evaluate(1900, { groupId: 3 }, settings).action, 'sleep');
-  assert.deepEqual(evaluate(1900, { groupId: 3, discarded: true }, settings), {
+test('sleep-only mode sleeps tabs without ever closing them', () => {
+  const groupedSettings = { groupedSleepOnly: true };
+  assert.equal(evaluate(1900, { groupId: 3 }, groupedSettings).action, 'sleep');
+  assert.deepEqual(evaluate(1900, { groupId: 3, discarded: true }, groupedSettings), {
     action: 'none', remainingMs: null, nextAction: null, protectionReason: null,
   });
-  assert.equal(evaluate(1900, {}, settings).action, 'close');
+  assert.equal(evaluate(1900, {}, groupedSettings).action, 'close');
+
+  const ungroupedSettings = { ungroupedSleepOnly: true };
+  assert.equal(evaluate(1900, {}, ungroupedSettings).action, 'sleep');
+  assert.deepEqual(evaluate(1900, { discarded: true }, ungroupedSettings), {
+    action: 'none', remainingMs: null, nextAction: null, protectionReason: null,
+  });
+  assert.deepEqual(evaluate(1900, {}, { ungroupedSleepOnly: true, ungroupedSleepMinutes: 0 }), {
+    action: 'none', remainingMs: null, nextAction: null, protectionReason: null,
+  });
+  assert.equal(evaluate(1900, { groupId: 3 }, ungroupedSettings).action, 'close');
 });
 
 test('at the open tab floor sleep remains eligible while closing is protected', () => {
@@ -88,18 +98,26 @@ test('missing timestamps begin at now and configured limits change thresholds', 
   assert.equal(evaluateTab(base, { now }).remainingMs, 15 * minute);
   assert.equal(evaluate(-1).remainingMs, 15 * minute);
   assert.equal(evaluate(10, {}, { ungroupedSleepMinutes: 10 }).action, 'sleep');
-  assert.equal(evaluate(15, {}, { ungroupedCloseMinutes: 15 }).action, 'close');
+  assert.equal(evaluate(120, {}, { ungroupedCloseHours: 2 }).action, 'close');
   assert.equal(evaluate(15, { groupId: 3 }, { groupedSleepMinutes: 15 }).action, 'sleep');
   assert.equal(evaluate(120, { groupId: 3 }, { groupedCloseHours: 2 }).action, 'close');
 });
 
 test('sanitizes storage settings and normalizes whitelist input', () => {
   const settings = sanitizeSettings({
-    language: 'en', ungroupedSleepMinutes: 0, groupedCloseHours: -1, minOpenTabs: 0, ignoreHash: 'false', unknown: true,
+    language: 'en', showUrl: true, ungroupedSleepMinutes: 0, groupedCloseHours: -1, minOpenTabs: 0, ignoreHash: 'false', unknown: true,
     whitelistDomains: [' LocalHost ', 'localhost', null, '  ', 'example.com'],
   });
   assert.equal(settings.language, 'en');
   assert.equal(sanitizeSettings({ language: 'fr' }).language, 'auto');
+  assert.equal(settings.showUrl, true);
+  assert.equal(sanitizeSettings({ showUrl: 'true' }).showUrl, false);
+  assert.equal(DEFAULT_SETTINGS.showUrl, false);
+  assert.equal(DEFAULT_SETTINGS.ungroupedSleepOnly, false);
+  assert.equal(DEFAULT_SETTINGS.ungroupedCloseHours, 1);
+  assert.equal(sanitizeSettings({ ungroupedCloseMinutes: 300 }).ungroupedCloseHours, 5);
+  assert.equal(sanitizeSettings({ ungroupedCloseMinutes: 30 }).ungroupedCloseHours, 1);
+  assert.equal(sanitizeSettings({ ungroupedCloseMinutes: 300, ungroupedCloseHours: 8 }).ungroupedCloseHours, 8);
   assert.equal(settings.ungroupedSleepMinutes, 0);
   assert.equal(sanitizeSettings({ ungroupedSleepMinutes: -1 }).ungroupedSleepMinutes, 15);
   assert.equal(settings.groupedCloseHours, 24);

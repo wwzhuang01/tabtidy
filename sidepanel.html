@@ -10,16 +10,15 @@
 </head>
 <body>
   <header class="top">
+    <h1 class="sr-only">TabTidy</h1>
     <div class="masthead">
-      <div class="brand">
-        <img src="icons/icon48.png" width="36" height="36" alt="">
-        <div>
-          <h1>TabTidy</h1>
-          <p class="open-count" id="open-count">正在读取标签页…</p>
-        </div>
+      <div class="hero-metric" id="hero-metric">
+        <span class="hero-count" id="open-count" hidden></span>
+        <span class="hero-label" id="open-count-label">正在读取标签页…</span>
       </div>
       <div id="header-actions" class="header-actions"></div>
     </div>
+    <div class="overview-strip" id="overview-strip" hidden></div>
     <nav class="nav" id="navigation" aria-label="标签页管理">
       <button type="button" data-view="tabs" aria-current="page"><span class="nav-label" data-view-label="tabs">标签页</span></button>
       <button type="button" data-view="duplicates"><span class="nav-label" data-view-label="duplicates">重复</span><span class="nav-count tone-warning" id="duplicate-count" hidden></span></button>
