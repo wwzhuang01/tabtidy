@@ -373,6 +373,17 @@ async function toggleLock(scope, id, windowId) {
   return { locked: !wasLocked };
 }
 
+async function closeWindow(id, tabCount) {
+  const window = Number.isInteger(id) && id >= 0
+    ? await chrome.windows.get(id, { populate: true }).catch(() => null)
+    : null;
+  if (window?.type !== 'normal' || !window.tabs || window.tabs.length !== tabCount) {
+    const { settings } = await readStore();
+    throw bgError(settings, 'errWindowChanged');
+  }
+  await chrome.windows.remove(id);
+}
+
 async function handleMessage(message) {
   const { type, id, currentWindowId } = message;
   switch (type) {
@@ -387,6 +398,7 @@ async function handleMessage(message) {
       const closed = await archiveAndClose(tab, 'manual', state);
       return { closed, archived: closed };
     }
+    case 'CLOSE_WINDOW': return closeWindow(id, message.tabCount);
     case 'SLEEP_TAB': return { sleptCount: Number(await sleepTab(id)) };
     case 'SLEEP_GROUP': {
       const tabs = await chrome.tabs.query({ groupId: id });

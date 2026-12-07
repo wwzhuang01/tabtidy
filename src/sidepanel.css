@@ -281,6 +281,16 @@ main:empty { display: none; }
 .window + .window { margin-top: 10px; }
 .window-head, .group-head { display: flex; align-items: center; gap: 2px; padding: 3px 6px; }
 .window-head { min-height: 44px; }
+.window-close-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.window-close-confirm .confirm-actions { margin-inline-start: auto; }
 .group-head { min-height: 35px; }
 .disclosure {
   display: flex;

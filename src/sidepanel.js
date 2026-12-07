@@ -40,6 +40,7 @@ let lang = resolveLanguage('auto', browserLang);
 let state;
 let view = 'tabs';
 let corralConfirm = null;
+let windowCloseId = null;
 let revision = 0;
 let refreshTimer;
 let toastTimer;
@@ -333,6 +334,35 @@ function renderGroup(groupId, rows, row, query) {
   );
 }
 
+function setWindowCloseConfirmation(id, open) {
+  windowCloseId = open ? id : null;
+  renderMain();
+  const key = open ? `cancel-close-window-${id}` : `close-window-${id}`;
+  main.querySelector(`[data-focus-key="${key}"]`)?.focus();
+}
+
+function renderWindowCloseConfirmation(id, count) {
+  const prompt = element('p', '', t('closeWindowPrompt', { count }));
+  prompt.id = `close-window-prompt-${id}`;
+  const confirmation = element('div', 'window-close-confirm', prompt, element('div', 'confirm-actions',
+    button({
+      text: t('cancel'), key: `cancel-close-window-${id}`, classes: 'button',
+      run: () => setWindowCloseConfirmation(id, false),
+    }),
+    button({
+      text: t('closeWindow'), key: `confirm-close-window-${id}`, classes: 'button danger',
+      run: () => {
+        if (busy) return;
+        setWindowCloseConfirmation(id, false);
+        act('CLOSE_WINDOW', { id, tabCount: count });
+      },
+    }),
+  ));
+  confirmation.setAttribute('role', 'group');
+  confirmation.setAttribute('aria-labelledby', prompt.id);
+  return confirmation;
+}
+
 function renderTabs(query, duplicates) {
   const nodes = [];
   if (duplicates) nodes.push(element('div', 'duplicate-strip',
@@ -346,12 +376,14 @@ function renderTabs(query, duplicates) {
   const row = tab => tabRow(tab, { copies: copiesById.get(tab.id) });
   const visibleWindows = orderedWindows()
     .map(window => {
-      const tabs = state.tabs.filter(tab => tab.windowId === window.id && filterTab(tab, query));
+      const windowTabs = state.tabs.filter(tab => tab.windowId === window.id);
+      const tabs = searching ? windowTabs.filter(tab => filterTab(tab, query)) : windowTabs;
       const groupIds = [...new Set(tabs.filter(tab => !tab.pinned && isGrouped(tab)).map(tab => tab.groupId))];
-      return { window, tabs, groupIds };
+      return { window, tabs, groupIds, tabCount: windowTabs.length };
     })
     .filter(entry => entry.tabs.length > 0);
 
+  if (!visibleWindows.some(({ window }) => window.id === windowCloseId)) windowCloseId = null;
   const totalGroups = visibleWindows.reduce((sum, entry) => sum + entry.groupIds.length, 0);
   if (visibleWindows.length > 1 || totalGroups > 0) {
     const allExpanded = visibleWindows.every(({ window, groupIds }) => {
@@ -390,7 +422,7 @@ function renderTabs(query, duplicates) {
     ));
   }
 
-  for (const { window, tabs } of visibleWindows) {
+  for (const { window, tabs, tabCount } of visibleWindows) {
     const key = `window-${window.id}`;
     const [expanded, toggle] = toggleSection(key, searching || window.id === state.currentWindowId, searching,
       names[window.id], icon('window'), element('span', 'ellipsis', names[window.id]),
@@ -416,7 +448,12 @@ function renderTabs(query, duplicates) {
     }
     nodes.push(element('section', 'window', element('div', 'window-head', toggle,
       lockButton('window', window.id, state.locks.lockedWindowIds.includes(window.id), window.id),
-    ), body));
+      button({
+        label: t('closeWindowLabel', { window: names[window.id] }),
+        glyph: 'close', classes: 'icon-button danger', key: `close-window-${window.id}`,
+        run: () => setWindowCloseConfirmation(window.id, windowCloseId !== window.id),
+      }),
+    ), windowCloseId === window.id ? renderWindowCloseConfirmation(window.id, tabCount) : null, body));
   }
   if (!visibleWindows.length) nodes.push(query
     ? empty('search', t('emptySearchTitle'), t('emptySearchHint'))
@@ -755,12 +792,17 @@ function render() {
 
 applyChromeCopy();
 $('search-box').prepend(icon('search'));
-search.addEventListener('input', () => { corralConfirm = null; renderMain(); });
+search.addEventListener('input', () => {
+  corralConfirm = null;
+  windowCloseId = null;
+  renderMain();
+});
 $('navigation').addEventListener('click', event => {
   const next = event.target.closest('button')?.dataset.view;
   if (!next || next === view) return;
   view = next;
   corralConfirm = null;
+  windowCloseId = null;
   search.value = '';
   $('search-area').hidden = view === 'duplicates' || view === 'settings';
   for (const item of $('navigation').querySelectorAll('button')) {
@@ -772,6 +814,11 @@ $('navigation').addEventListener('click', event => {
 });
 document.addEventListener('keydown', event => {
   if ($('search-area').hidden || event.isComposing) return;
+  if (event.key === 'Escape' && windowCloseId !== null) {
+    event.preventDefault();
+    setWindowCloseConfirmation(windowCloseId, false);
+    return;
+  }
   const editable = event.target.closest?.('input, textarea, [contenteditable]');
   if (event.key === '/' && !editable && !event.ctrlKey && !event.metaKey && !event.altKey) {
     event.preventDefault();
